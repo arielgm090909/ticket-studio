@@ -1,0 +1,956 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  ClipboardPaste,
+  Download,
+  FileArchive,
+  FolderOpen,
+  ImagePlus,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  Save,
+  ScanLine,
+  Settings2,
+  Sparkles,
+  Ticket,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import BetTable from "@/components/bet-table";
+import PreviewGrid from "@/components/preview-grid";
+import { Badge, Button, IconButton, Panel, SectionHeading, Spinner } from "@/components/ui";
+import { cn } from "@/lib/cn";
+import {
+  betKey,
+  emptyBet,
+  fieldLabel,
+  flagsFor,
+  newId,
+  ticketFileName,
+} from "@/lib/ticket";
+import {
+  TICKET_FIELDS,
+  type Bet,
+  type BetFields,
+  type ExtractedResult,
+  type PreviewItem,
+  type TicketField,
+} from "@/lib/types";
+
+type StudioConfig = {
+  inputDir: string;
+  outputDir: string;
+  inputExists: boolean;
+  outputExists: boolean;
+  inputCount: number;
+  outputCount: number;
+  nextNumber: number;
+  model: string;
+  keyConfigured: boolean;
+};
+
+type BusyKind = "upload" | "scan" | "zip" | "save";
+type Busy = { kind: BusyKind; label: string } | null;
+type ToastTone = "green" | "red" | "amber" | "blue";
+type Toast = { tone: ToastTone; text: string } | null;
+type ModalState = {
+  dataUrl: string;
+  filename: string;
+  watermark: boolean;
+  loading: boolean;
+} | null;
+
+const toastToneClasses: Record<ToastTone, string> = {
+  green: "border-emerald-400/30 bg-emerald-950/90 text-emerald-100",
+  red: "border-red-400/30 bg-red-950/90 text-red-100",
+  amber: "border-amber-400/30 bg-amber-950/90 text-amber-100",
+  blue: "border-sky-400/30 bg-sky-950/90 text-sky-100",
+};
+
+function decorate(fields: BetFields, source: string, thumbnail?: string): Bet {
+  return {
+    id: newId(),
+    source,
+    thumbnail,
+    ...fields,
+    flags: flagsFor(fields),
+  };
+}
+
+async function readError(response: Response): Promise<string> {
+  try {
+    const data = (await response.json()) as { error?: string };
+    return data.error || `Error ${response.status}`;
+  } catch {
+    return `Error ${response.status}`;
+  }
+}
+
+function onlyFields(bet: Bet): BetFields {
+  return {
+    apuesta: bet.apuesta,
+    mercado: bet.mercado,
+    evento: bet.evento,
+    cuota: bet.cuota,
+    monto: bet.monto,
+    ganancia: bet.ganancia,
+  };
+}
+
+export default function TicketStudio() {
+  const [rows, setRows] = useState<Bet[]>([]);
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const [previewMap, setPreviewMap] = useState<Record<string, PreviewItem>>({});
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [modal, setModal] = useState<ModalState>(null);
+  const [config, setConfig] = useState<StudioConfig | null>(null);
+  const [count, setCount] = useState("22");
+  const [startNumber, setStartNumber] = useState(1);
+  const [busy, setBusy] = useState<Busy>(null);
+  const [toast, setToast] = useState<Toast>(null);
+  const [dragging, setDragging] = useState(false);
+  const [duplicates, setDuplicates] = useState(0);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const notify = useCallback((tone: ToastTone, text: string) => {
+    setToast({ tone, text });
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 6000);
+  }, []);
+
+  const loadConfig = useCallback(async () => {
+    try {
+      const response = await fetch("/api/config", { method: "POST" });
+      if (!response.ok) return;
+      const data = (await response.json()) as StudioConfig;
+      setConfig(data);
+    } catch {
+      // La app sigue funcionando aunque falle la lectura de configuración.
+    }
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/config", { method: "POST" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: StudioConfig | null) => {
+        if (!alive || !data) return;
+        setConfig(data);
+        setStartNumber(data.nextNumber);
+      })
+      .catch(() => {
+        // La app sigue funcionando aunque falle la lectura de configuración.
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setModal(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const selectedRows = useMemo(() => rows.filter((row) => !excluded.has(row.id)), [rows, excluded]);
+  const readyCount = useMemo(() => rows.filter((row) => (row.flags ?? []).length === 0).length, [rows]);
+  const warningCount = rows.length - readyCount;
+  const selectedWarningCount = selectedRows.filter((row) => (row.flags ?? []).length > 0).length;
+
+  const numbersById = useMemo(() => {
+    const map: Record<string, number> = {};
+    selectedRows.forEach((row, index) => {
+      map[row.id] = startNumber + index;
+    });
+    return map;
+  }, [selectedRows, startNumber]);
+  const totalDuplicates = duplicates;
+
+  const sortedPreviewItems = useMemo(
+    () =>
+      rows
+        .filter((row) => !excluded.has(row.id))
+        .map((row) => previewMap[row.id])
+        .filter((item): item is PreviewItem => Boolean(item)),
+    [rows, excluded, previewMap],
+  );
+
+  const requestPreviews = useCallback(
+    async (list: Bet[]) => {
+      if (list.length === 0) {
+        setPreviewMap({});
+        return;
+      }
+      setPreviewLoading(true);
+      try {
+        const response = await fetch("/api/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bets: list }),
+        });
+        if (!response.ok) throw new Error(await readError(response));
+        const data = (await response.json()) as { previews?: PreviewItem[] };
+        const next: Record<string, PreviewItem> = {};
+        for (const item of data.previews ?? []) next[item.id] = item;
+        setPreviewMap(next);
+      } catch (error) {
+        notify("red", error instanceof Error ? error.message : String(error));
+      } finally {
+        setPreviewLoading(false);
+      }
+    },
+    [notify],
+  );
+
+  const addIncoming = useCallback(
+    (incoming: Bet[]): Bet[] => {
+      const seen = new Set(rows.map((row) => betKey(row)));
+      const unique: Bet[] = [];
+      let removed = 0;
+      for (const bet of incoming) {
+        const key = betKey(bet);
+        if (seen.has(key)) {
+          removed++;
+          continue;
+        }
+        seen.add(key);
+        unique.push(bet);
+      }
+      if (removed > 0) setDuplicates((value) => value + removed);
+      setRows((prev) => [...prev, ...unique]);
+      setExcluded((prev) => {
+        const next = new Set(prev);
+        for (const bet of unique) next.delete(bet.id);
+        return next;
+      });
+      return unique;
+    },
+    [rows],
+  );
+
+  const handleResults = useCallback(
+    (results: ExtractedResult[], thumbsByIndex?: Record<number, string>, label = "imagen") => {
+      const newRows: Bet[] = [];
+      let failed = 0;
+      let withBets = 0;
+      for (const result of results) {
+        if (result.error) failed++;
+        const thumb = result.thumbnail ?? thumbsByIndex?.[result.index];
+        for (const fields of result.bets) {
+          newRows.push(decorate(fields, result.source, thumb));
+          withBets++;
+        }
+      }
+
+      const unique = addIncoming(newRows);
+      void requestPreviews([...rows, ...unique]);
+
+      if (withBets === 0) {
+        const firstError = results.find((item) => item.error)?.error;
+        notify("red", firstError ? `No se pudo extraer: ${firstError}` : "No se encontraron apuestas en las imágenes.");
+        return;
+      }
+
+      if (failed > 0) {
+        notify("amber", `${withBets} apuesta${withBets === 1 ? "" : "s"} de ${label}s. ${failed} imagen${failed === 1 ? "" : "es"} fallaron.`);
+      } else {
+        notify("green", `${withBets} apuesta${withBets === 1 ? "" : "s"} extraída${withBets === 1 ? "" : "s"} de ${label}s.`);
+      }
+    },
+    [addIncoming, notify, requestPreviews, rows],
+  );
+
+  const handleFiles = useCallback(
+    async (fileList: File[]) => {
+      const files = fileList.filter((file) => file.type.startsWith("image/")).slice(0, 40);
+      if (files.length === 0) {
+        notify("amber", "Selecciona imágenes JPG, PNG o WEBP.");
+        return;
+      }
+      if (busy) return;
+
+      const objectUrls: Record<number, string> = {};
+      const form = new FormData();
+      files.forEach((file, index) => {
+        form.append("images", file, file.name || `captura-${index + 1}.jpg`);
+        objectUrls[index] = URL.createObjectURL(file);
+      });
+
+      setBusy({ kind: "upload", label: `Gemini está leyendo ${files.length} captura${files.length === 1 ? "" : "s"}…` });
+      try {
+        const response = await fetch("/api/extract", { method: "POST", body: form });
+        if (!response.ok) throw new Error(await readError(response));
+        const data = (await response.json()) as { results: ExtractedResult[] };
+        handleResults(data.results, objectUrls, "captura");
+      } catch (error) {
+        notify("red", error instanceof Error ? error.message : String(error));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, handleResults, notify],
+  );
+
+  const onPaste = useCallback(
+    (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []);
+      if (files.some((file) => file.type.startsWith("image/"))) {
+        event.preventDefault();
+        void handleFiles(files);
+      }
+    },
+    [handleFiles],
+  );
+
+  useEffect(() => {
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [onPaste]);
+
+  const scanFolder = useCallback(async () => {
+    if (busy) return;
+    const requested = Math.min(Math.max(Number(count) || 22, 1), 60);
+    setBusy({ kind: "scan", label: `Escaneando las ${requested} capturas más recientes…` });
+    try {
+      const response = await fetch("/api/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ count: requested }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = (await response.json()) as { results: ExtractedResult[] };
+      handleResults(data.results, undefined, "captura");
+      void loadConfig();
+    } catch (error) {
+      notify("red", error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, count, handleResults, loadConfig, notify]);
+
+  const updateField = useCallback((id: string, field: TicketField, value: string) => {
+    setRows((prev) =>
+      prev.map((row) => {
+        if (row.id !== id) return row;
+        const next = { ...row, [field]: value };
+        return { ...next, flags: flagsFor(next) };
+      }),
+    );
+    setPreviewMap((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
+  const deleteRow = useCallback((id: string) => {
+    setRows((prev) => prev.filter((row) => row.id !== id));
+    setPreviewMap((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
+  const toggleRow = useCallback((id: string) => {
+    setExcluded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleAll = useCallback(() => {
+    setExcluded((prev) => {
+      const allSelected = rows.every((row) => !prev.has(row.id));
+      if (allSelected) return new Set(rows.map((row) => row.id));
+      return new Set();
+    });
+  }, [rows]);
+
+  const addManual = useCallback(() => {
+    const bet = emptyBet("manual");
+    bet.flags = flagsFor(bet);
+    setRows((prev) => [...prev, bet]);
+  }, []);
+
+  const clearAll = useCallback(() => {
+    if (rows.length === 0) return;
+    if (!window.confirm("¿Vaciar la tabla y las vistas previas?")) return;
+    setRows([]);
+    setExcluded(new Set());
+    setPreviewMap({});
+    setDuplicates(0);
+  }, [rows.length]);
+
+  const copyTable = useCallback(async () => {
+    if (rows.length === 0) return;
+    const header = TICKET_FIELDS.map(fieldLabel).join("\t");
+    const body = rows.map((row) => TICKET_FIELDS.map((field) => row[field]).join("\t")).join("\n");
+    try {
+      await navigator.clipboard.writeText(`${header}\n${body}`);
+      notify("green", "Tabla copiada al portapapeles.");
+    } catch {
+      notify("red", "No se pudo copiar la tabla.");
+    }
+  }, [notify, rows]);
+
+  const openPreview = useCallback(
+    async (item: PreviewItem) => {
+      const row = rows.find((candidate) => candidate.id === item.id);
+      setModal({ dataUrl: item.dataUrl, filename: item.filename, watermark: item.watermark, loading: Boolean(row) });
+      if (!row) return;
+      try {
+        const response = await fetch("/api/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bet: row, full: true }),
+        });
+        if (!response.ok) throw new Error(await readError(response));
+        const data = (await response.json()) as { dataUrl: string; watermark: boolean };
+        setModal({ dataUrl: data.dataUrl, filename: item.filename, watermark: data.watermark, loading: false });
+      } catch {
+        setModal((prev) => (prev ? { ...prev, loading: false } : prev));
+      }
+    },
+    [rows],
+  );
+
+  const downloadModal = useCallback(() => {
+    if (!modal) return;
+    const link = document.createElement("a");
+    link.href = modal.dataUrl;
+    link.download = modal.filename;
+    link.click();
+  }, [modal]);
+
+  const generate = useCallback(
+    async (action: "zip" | "save") => {
+      if (busy) return;
+      const bets = selectedRows.map(onlyFields);
+      if (bets.length === 0) {
+        notify("amber", "Selecciona al menos una apuesta.");
+        return;
+      }
+      if (selectedWarningCount > 0) {
+        const proceed = window.confirm(
+          `Hay ${selectedWarningCount} fila${selectedWarningCount === 1 ? "" : "s"} con alertas. ¿Generar de todos modos?`,
+        );
+        if (!proceed) return;
+      }
+
+      setBusy({
+        kind: action === "zip" ? "zip" : "save",
+        label:
+          action === "zip"
+            ? `Generando ${bets.length} PNG y comprimiendo…`
+            : `Guardando ${bets.length} PNG en listos…`,
+      });
+
+      try {
+        const response = await fetch("/api/tickets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bets, action, startNumber }),
+        });
+        if (!response.ok) throw new Error(await readError(response));
+
+        if (action === "zip") {
+          const blob = await response.blob();
+          const filename = response.headers.get("X-Filename") || "tickets.zip";
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = filename;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          notify("green", `${bets.length} tickets descargados en ${filename}.`);
+        } else {
+          const data = (await response.json()) as {
+            saved: { number: number; filename: string }[];
+            outputDir: string;
+          };
+          const last = data.saved.at(-1)?.number;
+          if (last) setStartNumber(last + 1);
+          void loadConfig();
+          notify("green", `${data.saved.length} tickets guardados en ${data.outputDir}.`);
+        }
+      } catch (error) {
+        notify("red", error instanceof Error ? error.message : String(error));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, loadConfig, notify, selectedRows, selectedWarningCount, startNumber],
+  );
+
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#060a09]/80 backdrop-blur-xl">
+        <div className="mx-auto flex h-[64px] max-w-[1500px] items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-emerald-300 to-emerald-600 text-emerald-950 shadow-[0_8px_24px_rgba(61,220,132,0.25)]">
+              <Ticket className="size-5" strokeWidth={2.4} />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-[15px] font-semibold tracking-[-0.02em] text-white">Ticket Studio</p>
+              <p className="truncate text-[10.5px] text-zinc-500">Gemini + render local, sin Photoshop</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge tone="green" className="hidden sm:inline-flex">
+              <span className="size-1.5 rounded-full bg-emerald-400" /> Local
+            </Badge>
+            {config ? (
+              <Badge tone="neutral" className="hidden md:inline-flex font-mono">
+                {config.model}
+              </Badge>
+            ) : null}
+            <IconButton label="Recargar configuración" onClick={() => void loadConfig()}>
+              <RefreshCw className={cn("size-4", !config && "animate-spin")} />
+            </IconButton>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1500px] px-4 pb-16 pt-6 sm:px-6">
+        <section className="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-gradient-to-br from-emerald-500/[0.09] via-[#0b1310] to-[#080d0b] p-5 sm:p-7">
+          <div className="grid-glow pointer-events-none absolute inset-0 opacity-70" />
+          <div className="relative flex flex-col gap-6 xl:flex-row xl:items-end xl:justify-between">
+            <div className="max-w-2xl">
+              <Badge tone="green">
+                <Sparkles className="size-3" /> Flujo completo
+              </Badge>
+              <h1 className="mt-3 text-balance text-2xl font-semibold leading-tight tracking-[-0.03em] text-white sm:text-[32px]">
+                De captura a ticket, sin abrir Photoshop.
+              </h1>
+              <p className="mt-2 max-w-xl text-[13px] leading-relaxed text-zinc-400">
+                Sube las capturas o escanea la carpeta. Gemini extrae los 6 campos, tú los revisas y la app genera los PNG
+                con el fondo, las fuentes y la marca de agua reales.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:w-[520px]">
+              <StatCard label="Apuestas" value={rows.length} icon={<Ticket className="size-3.5" />} />
+              <StatCard label="Listas" value={readyCount} tone="green" icon={<CheckCircle2 className="size-3.5" />} />
+              <StatCard label="Alertas" value={warningCount} tone="amber" icon={<AlertTriangle className="size-3.5" />} />
+              <StatCard label="Seleccionadas" value={selectedRows.length} tone="blue" icon={<CheckCircle2 className="size-3.5" />} />
+            </div>
+          </div>
+        </section>
+
+        <div className="mt-5 grid items-start gap-5 xl:grid-cols-[368px_minmax(0,1fr)]">
+          <aside className="space-y-4">
+            <Panel className="p-4">
+              <SectionHeading
+                icon={<UploadCloud className="size-4" />}
+                title="Capturas"
+                hint="Arrastra, pega o elige hasta 40 imágenes"
+              />
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragging(false);
+                  void handleFiles(Array.from(event.dataTransfer.files));
+                }}
+                className={cn(
+                  "mt-3 cursor-pointer rounded-xl border border-dashed px-4 py-7 text-center transition-all",
+                  dragging
+                    ? "border-emerald-400/70 bg-emerald-400/[0.08]"
+                    : "border-white/15 bg-white/[0.02] hover:border-emerald-400/40 hover:bg-emerald-400/[0.035]",
+                )}
+              >
+                <span className="mx-auto flex size-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-emerald-300">
+                  <ImagePlus className="size-5" />
+                </span>
+                <p className="mt-3 text-[13px] font-medium text-zinc-200">Suelta las capturas aquí</p>
+                <p className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-zinc-500">
+                  <ClipboardPaste className="size-3" /> o pega con Ctrl+V
+                </p>
+                <p className="mt-1 text-[10.5px] text-zinc-600">JPG · PNG · WEBP</p>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                  void handleFiles(Array.from(event.target.files ?? []));
+                  event.target.value = "";
+                }}
+              />
+              <Button
+                variant="primary"
+                className="mt-3 w-full"
+                loading={busy?.kind === "upload"}
+                disabled={Boolean(busy)}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <UploadCloud className="size-4" /> Elegir archivos
+              </Button>
+              <p className="mt-2 text-center text-[10.5px] leading-relaxed text-zinc-600">
+                Se procesan 3 a la vez para cuidar el límite de Gemini.
+              </p>
+            </Panel>
+
+            <Panel className="p-4">
+              <SectionHeading
+                icon={<FolderOpen className="size-4" />}
+                title="Carpeta de entrada"
+                hint={config ? `${config.inputCount} imágenes disponibles` : "Leyendo carpeta…"}
+              />
+              <p
+                className="mt-2 truncate rounded-lg border border-white/[0.07] bg-black/25 px-2.5 py-2 font-mono text-[10.5px] text-zinc-500"
+                title={config?.inputDir}
+              >
+                {config?.inputDir ?? "…"}
+              </p>
+              {config && !config.inputExists ? (
+                <p className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-300">
+                  <AlertTriangle className="size-3.5" /> La carpeta no existe.
+                </p>
+              ) : null}
+              <div className="mt-3 flex items-end gap-2">
+                <label className="flex-1">
+                  <span className="mb-1 block text-[10.5px] text-zinc-500">Últimas N imágenes</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={count}
+                    onChange={(event) => setCount(event.target.value)}
+                    className="h-9 w-full rounded-lg border border-white/10 bg-black/25 px-3 font-mono text-[13px] text-zinc-100 outline-none focus:border-emerald-400/45"
+                  />
+                </label>
+                <Button
+                  variant="secondary"
+                  loading={busy?.kind === "scan"}
+                  disabled={Boolean(busy)}
+                  onClick={() => void scanFolder()}
+                  className="h-9"
+                >
+                  <ScanLine className="size-4" /> Escanear
+                </Button>
+              </div>
+            </Panel>
+
+            <Panel className="p-4">
+              <SectionHeading
+                icon={<Save className="size-4" />}
+                title="Salida y numeración"
+                hint={config ? `${config.outputCount} PNG en listos` : "…"}
+              />
+              <div className="mt-3 flex items-end gap-3">
+                <label className="w-28">
+                  <span className="mb-1 block text-[10.5px] text-zinc-500">Número inicial</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={startNumber}
+                    onChange={(event) => setStartNumber(Math.max(1, Number(event.target.value) || 1))}
+                    className="h-9 w-full rounded-lg border border-white/10 bg-black/25 px-3 font-mono text-[13px] text-zinc-100 outline-none focus:border-emerald-400/45"
+                  />
+                </label>
+                <p className="pb-2 text-[10.5px] leading-snug text-zinc-500">
+                  Se evitan números ya usados al guardar en <span className="font-mono">listos</span>.
+                </p>
+              </div>
+              <div className="mt-3 grid gap-2">
+                <Button
+                  variant="primary"
+                  loading={busy?.kind === "save"}
+                  disabled={Boolean(busy) || selectedRows.length === 0}
+                  onClick={() => void generate("save")}
+                >
+                  <Save className="size-4" /> Guardar en listos
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={busy?.kind === "zip"}
+                  disabled={Boolean(busy) || selectedRows.length === 0}
+                  onClick={() => void generate("zip")}
+                >
+                  <FileArchive className="size-4" /> Descargar ZIP
+                </Button>
+              </div>
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 text-[10.5px] leading-relaxed text-zinc-500">
+                <Download className="mt-0.5 size-3 shrink-0 text-zinc-500" />
+                <span>
+                  {selectedRows.length} seleccionada{selectedRows.length === 1 ? "" : "s"} ·{" "}
+                  {totalDuplicates > 0 ? `${totalDuplicates} duplicado${totalDuplicates === 1 ? "" : "s"} omitido${totalDuplicates === 1 ? "" : "s"} · ` : ""}
+                  nombre <span className="font-mono">N - apuesta - evento - monto.png</span>
+                </span>
+              </div>
+              {warningCount > 0 ? (
+                <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-amber-300">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  {warningCount} fila{warningCount === 1 ? "" : "s"} con alertas. Revisa cuota, monto y payout antes de generar.
+                </p>
+              ) : null}
+            </Panel>
+
+            <Panel className="p-4">
+              <SectionHeading icon={<Settings2 className="size-4" />} title="Sistema" hint="Todo se ejecuta en tu PC" />
+              <div className="mt-3 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-zinc-500">Modelo</span>
+                  <span className="truncate font-mono text-[10.5px] text-zinc-300">{config?.model ?? "—"}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-zinc-500">API key</span>
+                  <span className={cn("inline-flex items-center gap-1.5", config?.keyConfigured ? "text-emerald-300" : "text-red-300")}>
+                    <KeyRound className="size-3" />
+                    {config?.keyConfigured ? "Configurada" : "Falta en .env.local"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-zinc-500">Render</span>
+                  <span className="text-zinc-300">resvg · 1206×1146</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-zinc-500">Fuentes</span>
+                  <span className="text-zinc-300">4 TTF locales</span>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-zinc-500">Marca de agua</span>
+                  <span className="text-zinc-300">monto &gt; $2,000</span>
+                </div>
+                <p className="truncate pt-1 font-mono text-[10px] text-zinc-600" title={config?.outputDir}>
+                  {config?.outputDir ?? "…"}
+                </p>
+              </div>
+            </Panel>
+          </aside>
+
+          <div className="min-w-0 space-y-5">
+            <BetTable
+              rows={rows}
+              selected={new Set(rows.filter((row) => !excluded.has(row.id)).map((row) => row.id))}
+              numbers={numbersById}
+              onToggle={toggleRow}
+              onToggleAll={toggleAll}
+              onUpdate={updateField}
+              onDelete={deleteRow}
+              onPreview={(bet) => {
+                const item = previewMap[bet.id];
+                if (item) void openPreview(item);
+                else {
+                  const rowIndex = rows.findIndex((row) => row.id === bet.id);
+                  const fallback: PreviewItem = {
+                    id: bet.id,
+                    dataUrl: "",
+                    filename: ticketFileName(startNumber + Math.max(rowIndex, 0), bet),
+                    watermark: false,
+                    width: 1206,
+                    height: 1146,
+                  };
+                  void openPreviewDirect(bet, fallback, setModal, notify);
+                }
+              }}
+              onAdd={addManual}
+              onClear={clearAll}
+              onCopy={() => void copyTable()}
+            />
+
+            <PreviewGrid
+              items={sortedPreviewItems}
+              loading={previewLoading}
+              onOpen={(item) => void openPreview(item)}
+              onRefresh={() => void requestPreviews(selectedRows)}
+            />
+
+            {rows.length === 0 ? (
+              <Panel className="p-5">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-3">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
+                      <Sparkles className="size-4" />
+                    </span>
+                    <div>
+                      <p className="text-[13px] font-medium text-zinc-200">¿Primera vez? Prueba con la carpeta actual</p>
+                      <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500">
+                        Hay {config?.inputCount ?? 0} capturas en <span className="font-mono">imagenes</span>. Pulsa escanear y
+                        revisa la tabla antes de generar.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    onClick={() => void scanFolder()}
+                    disabled={Boolean(busy) || !config?.inputExists}
+                    className="shrink-0"
+                  >
+                    Escanear carpeta <ArrowRight className="size-4" />
+                  </Button>
+                </div>
+              </Panel>
+            ) : null}
+          </div>
+        </div>
+      </main>
+
+      {busy ? (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-emerald-400/20 bg-[#07110d]/95 px-4 py-3 backdrop-blur-xl">
+          <div className="mx-auto flex max-w-[1500px] items-center justify-center gap-3 text-[12px] text-emerald-200">
+            <Loader2 className="size-4 animate-spin" />
+            {busy.label}
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div
+          className={cn(
+            "animate-toast fixed bottom-5 right-5 z-50 flex max-w-sm items-start gap-2.5 rounded-xl border px-3.5 py-3 text-[12px] shadow-2xl backdrop-blur-xl",
+            toastToneClasses[toast.tone],
+          )}
+        >
+          {toast.tone === "red" ? (
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          ) : toast.tone === "amber" ? (
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
+          )}
+          <span className="leading-relaxed">{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="ml-1 rounded p-0.5 text-current/70 transition-colors hover:bg-white/10 hover:text-current"
+            aria-label="Cerrar aviso"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {modal ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-6"
+          onClick={() => setModal(null)}
+        >
+          <div
+            className="animate-fade-up flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0a100e] shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-[12.5px] font-medium text-zinc-200">{modal.filename}</p>
+                <div className="mt-1 flex items-center gap-2">
+                  <Badge tone="neutral">1206 × 1146</Badge>
+                  {modal.watermark ? (
+                    <Badge tone="blue">Marca de agua</Badge>
+                  ) : (
+                    <Badge tone="green">Sin marca de agua</Badge>
+                  )}
+                  {modal.loading ? (
+                    <span className="inline-flex items-center gap-1 text-[10.5px] text-zinc-500">
+                      <Spinner className="size-3" /> Renderizando…
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button size="sm" variant="secondary" onClick={downloadModal} disabled={modal.loading}>
+                  <Download className="size-3.5" /> PNG
+                </Button>
+                <IconButton label="Cerrar" onClick={() => setModal(null)}>
+                  <X className="size-4" />
+                </IconButton>
+              </div>
+            </div>
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#060a09] p-3 sm:p-5">
+              {modal.dataUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={modal.dataUrl}
+                  alt={modal.filename}
+                  className="ticket-frame max-h-[76vh] w-auto max-w-full rounded-lg object-contain"
+                />
+              ) : (
+                <div className="flex items-center gap-2 py-20 text-sm text-zinc-500">
+                  <Loader2 className="size-4 animate-spin" /> Preparando vista previa…
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+async function openPreviewDirect(
+  bet: Bet,
+  fallback: PreviewItem,
+  setModal: (value: ModalState) => void,
+  notify: (tone: ToastTone, text: string) => void,
+) {
+  setModal({ dataUrl: fallback.dataUrl, filename: fallback.filename, watermark: fallback.watermark, loading: true });
+  try {
+    const response = await fetch("/api/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bet, full: true }),
+    });
+    if (!response.ok) throw new Error(await readError(response));
+    const data = (await response.json()) as { dataUrl: string; watermark: boolean };
+    setModal({ dataUrl: data.dataUrl, filename: fallback.filename, watermark: data.watermark, loading: false });
+  } catch (error) {
+    setModal(null);
+    notify("red", error instanceof Error ? error.message : String(error));
+  }
+}
+
+function StatCard({
+  label,
+  value,
+  icon,
+  tone = "neutral",
+}: {
+  label: string;
+  value: number;
+  icon: ReactNode;
+  tone?: "neutral" | "green" | "amber" | "blue";
+}) {
+  const tones = {
+    neutral: "text-zinc-300",
+    green: "text-emerald-300",
+    amber: "text-amber-300",
+    blue: "text-sky-300",
+  } as const;
+  return (
+    <div className="rounded-xl border border-white/[0.08] bg-black/20 px-3 py-2.5 backdrop-blur">
+      <div className={cn("flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.08em]", tones[tone])}>
+        {icon}
+        {label}
+      </div>
+      <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-white">{value}</p>
+    </div>
+  );
+}
+
+
