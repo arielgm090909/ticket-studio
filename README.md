@@ -58,9 +58,9 @@ npm start
 2. **Carpeta:** escribe `N` y pulsa **Escanear** para procesar las `N` imágenes más recientes de `INPUT_DIR`.
 3. **Revisión:** cada fila es editable. Los avisos detectan cuota inválida, montos inválidos, campos faltantes y payout que no coincide. No se corrige nada automáticamente.
 4. **Vista previa:** se genera con el fondo, las 4 fuentes y la marca de agua reales. Clic para ampliar.
-5. **Salida:**
-   - **Guardar en listos** escribe los PNG directamente en `OUTPUT_DIR`.
-   - **Descargar ZIP** entrega los PNG comprimidos.
+5. **Descarga:**
+   - **Descargar ZIP** entrega todos los PNG seleccionados en un ZIP.
+   - **Descargar imágenes** guarda cada PNG por separado.
    - Nombres: `N - apuesta - evento - monto.png` (monto sin `$` ni comas, caracteres ilegales reemplazados por `-`).
 
 ### Reglas de extracción

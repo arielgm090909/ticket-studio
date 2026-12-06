@@ -8,12 +8,12 @@ import {
   ClipboardPaste,
   Download,
   FileArchive,
+  FileImage,
   FolderOpen,
   ImagePlus,
   KeyRound,
   Loader2,
   RefreshCw,
-  Save,
   ScanLine,
   Settings2,
   Sparkles,
@@ -21,6 +21,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
+import JSZip from "jszip";
 import BetTable from "@/components/bet-table";
 import PreviewGrid from "@/components/preview-grid";
 import { Badge, Button, IconButton, Panel, SectionHeading, Spinner } from "@/components/ui";
@@ -54,7 +55,7 @@ type StudioConfig = {
   keyConfigured: boolean;
 };
 
-type BusyKind = "upload" | "scan" | "zip" | "save";
+type BusyKind = "upload" | "scan" | "zip" | "files";
 type Busy = { kind: BusyKind; label: string } | null;
 type ToastTone = "green" | "red" | "amber" | "blue";
 type Toast = { tone: ToastTone; text: string } | null;
@@ -102,6 +103,34 @@ function onlyFields(bet: Bet): BetFields {
   };
 }
 
+async function fetchTicketPng(bet: BetFields): Promise<string> {
+  const response = await fetch("/api/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bet, full: true }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  const data = (await response.json()) as { dataUrl?: string };
+  if (!data.dataUrl) throw new Error("El servidor no devolvió el ticket.");
+  return data.dataUrl;
+}
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function saveDataUrl(dataUrl: string, filename: string) {
+  const link = document.createElement("a");
+  link.href = dataUrl;
+  link.download = filename;
+  link.click();
+}
+
 export default function TicketStudio() {
   const [rows, setRows] = useState<Bet[]>([]);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
@@ -110,7 +139,7 @@ export default function TicketStudio() {
   const [modal, setModal] = useState<ModalState>(null);
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [count, setCount] = useState("22");
-  const [startNumber, setStartNumber] = useState(1);
+  const startNumber = 1;
   const [busy, setBusy] = useState<Busy>(null);
   const [toast, setToast] = useState<Toast>(null);
   const [dragging, setDragging] = useState(false);
@@ -143,7 +172,6 @@ export default function TicketStudio() {
       .then((data: StudioConfig | null) => {
         if (!alive || !data) return;
         setConfig(data);
-        setStartNumber(data.nextNumber);
       })
       .catch(() => {
         // La app sigue funcionando aunque falle la lectura de configuración.
@@ -441,11 +469,14 @@ export default function TicketStudio() {
     link.click();
   }, [modal]);
 
-  const generate = useCallback(
-    async (action: "zip" | "save") => {
+  const downloadTickets = useCallback(
+    async (mode: "zip" | "files") => {
       if (busy) return;
-      const bets = selectedRows.map(onlyFields);
-      if (bets.length === 0) {
+      const entries = selectedRows.map((row, index) => ({
+        fields: onlyFields(row),
+        filename: ticketFileName(startNumber + index, row),
+      }));
+      if (entries.length === 0) {
         notify("amber", "Selecciona al menos una apuesta.");
         return;
       }
@@ -457,40 +488,38 @@ export default function TicketStudio() {
       }
 
       setBusy({
-        kind: action === "zip" ? "zip" : "save",
+        kind: mode,
         label:
-          action === "zip"
-            ? `Generando ${bets.length} PNG y comprimiendo…`
-            : `Guardando ${bets.length} PNG en listos…`,
+          mode === "zip"
+            ? `Generando ${entries.length} tickets…`
+            : `Preparando ${entries.length} tickets…`,
       });
 
       try {
-        const response = await fetch("/api/tickets", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bets, action, startNumber }),
-        });
-        if (!response.ok) throw new Error(await readError(response));
-
-        if (action === "zip") {
-          const blob = await response.blob();
-          const filename = response.headers.get("X-Filename") || "tickets.zip";
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = filename;
-          link.click();
-          setTimeout(() => URL.revokeObjectURL(url), 4000);
-          notify("green", `${bets.length} tickets descargados en ${filename}.`);
+        if (mode === "zip") {
+          const zip = new JSZip();
+          let done = 0;
+          for (const entry of entries) {
+            const dataUrl = await fetchTicketPng(entry.fields);
+            const base64 = dataUrl.split(",")[1] ?? "";
+            zip.file(entry.filename, base64, { base64: true });
+            done++;
+            setBusy({ kind: "zip", label: `Generando ${done}/${entries.length} tickets…` });
+          }
+          const blob = await zip.generateAsync({ type: "blob", compression: "STORE" });
+          const stamp = new Date().toISOString().slice(0, 10);
+          saveBlob(blob, `tickets-${stamp}.zip`);
+          notify("green", `${entries.length} tickets descargados en un ZIP.`);
         } else {
-          const data = (await response.json()) as {
-            saved: { number: number; filename: string }[];
-            outputDir: string;
-          };
-          const last = data.saved.at(-1)?.number;
-          if (last) setStartNumber(last + 1);
-          void loadConfig();
-          notify("green", `${data.saved.length} tickets guardados en ${data.outputDir}.`);
+          let done = 0;
+          for (const entry of entries) {
+            const dataUrl = await fetchTicketPng(entry.fields);
+            saveDataUrl(dataUrl, entry.filename);
+            done++;
+            setBusy({ kind: "files", label: `Descargando ${done}/${entries.length} tickets…` });
+            await new Promise((resolve) => setTimeout(resolve, 400));
+          }
+          notify("green", `${entries.length} tickets descargados como imágenes.`);
         }
       } catch (error) {
         notify("red", error instanceof Error ? error.message : String(error));
@@ -498,7 +527,7 @@ export default function TicketStudio() {
         setBusy(null);
       }
     },
-    [busy, loadConfig, notify, selectedRows, selectedWarningCount, startNumber],
+    [busy, notify, selectedRows, selectedWarningCount, startNumber],
   );
 
   return (
@@ -659,41 +688,26 @@ export default function TicketStudio() {
 
             <Panel className="p-4">
               <SectionHeading
-                icon={<Save className="size-4" />}
-                title="Salida y numeración"
-                hint={config ? `${config.outputCount} PNG en listos` : "…"}
+                icon={<Download className="size-4" />}
+                title="Descargar tickets"
+                hint="PNG de 1206 × 1146"
               />
-              <div className="mt-3 flex items-end gap-3">
-                <label className="w-28">
-                  <span className="mb-1 block text-[10.5px] text-zinc-500">Número inicial</span>
-                  <input
-                    type="number"
-                    min={1}
-                    value={startNumber}
-                    onChange={(event) => setStartNumber(Math.max(1, Number(event.target.value) || 1))}
-                    className="h-9 w-full rounded-lg border border-white/10 bg-black/25 px-3 font-mono text-[13px] text-zinc-100 outline-none focus:border-emerald-400/45"
-                  />
-                </label>
-                <p className="pb-2 text-[10.5px] leading-snug text-zinc-500">
-                  Se evitan números ya usados al guardar en <span className="font-mono">listos</span>.
-                </p>
-              </div>
               <div className="mt-3 grid gap-2">
                 <Button
                   variant="primary"
-                  loading={busy?.kind === "save"}
+                  loading={busy?.kind === "zip"}
                   disabled={Boolean(busy) || selectedRows.length === 0}
-                  onClick={() => void generate("save")}
+                  onClick={() => void downloadTickets("zip")}
                 >
-                  <Save className="size-4" /> Guardar en listos
+                  <FileArchive className="size-4" /> Descargar ZIP
                 </Button>
                 <Button
                   variant="secondary"
-                  loading={busy?.kind === "zip"}
+                  loading={busy?.kind === "files"}
                   disabled={Boolean(busy) || selectedRows.length === 0}
-                  onClick={() => void generate("zip")}
+                  onClick={() => void downloadTickets("files")}
                 >
-                  <FileArchive className="size-4" /> Descargar ZIP
+                  <FileImage className="size-4" /> Descargar imágenes
                 </Button>
               </div>
               <div className="mt-3 flex items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 text-[10.5px] leading-relaxed text-zinc-500">
@@ -713,7 +727,7 @@ export default function TicketStudio() {
             </Panel>
 
             <Panel className="p-4">
-              <SectionHeading icon={<Settings2 className="size-4" />} title="Sistema" hint="Todo se ejecuta en tu PC" />
+              <SectionHeading icon={<Settings2 className="size-4" />} title="Sistema" hint="Render en el servidor" />
               <div className="mt-3 space-y-2 text-[11px]">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-zinc-500">Modelo</span>
@@ -723,7 +737,7 @@ export default function TicketStudio() {
                   <span className="text-zinc-500">API key</span>
                   <span className={cn("inline-flex items-center gap-1.5", config?.keyConfigured ? "text-emerald-300" : "text-red-300")}>
                     <KeyRound className="size-3" />
-                    {config?.keyConfigured ? "Configurada" : "Falta en .env.local"}
+                    {config?.keyConfigured ? "Configurada" : "No configurada"}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-3">
@@ -738,9 +752,6 @@ export default function TicketStudio() {
                   <span className="text-zinc-500">Marca de agua</span>
                   <span className="text-zinc-300">monto &gt; $2,000</span>
                 </div>
-                <p className="truncate pt-1 font-mono text-[10px] text-zinc-600" title={config?.outputDir}>
-                  {config?.outputDir ?? "…"}
-                </p>
               </div>
             </Panel>
           </aside>
