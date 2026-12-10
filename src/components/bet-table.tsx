@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, IconButton, Panel, SectionHeading } from "@/components/ui";
 import { cn } from "@/lib/cn";
+import { hasWatermark } from "@/lib/ticket";
 import { TICKET_FIELDS, type Bet, type TicketField } from "@/lib/types";
 
 const cellClass = "border-b border-white/[0.055] px-1.5 py-1.5 align-middle";
@@ -28,6 +29,7 @@ export default function BetTable({
   onUpdate,
   onDelete,
   onPreview,
+  onToggleWatermark,
   onAdd,
   onClear,
   onCopy,
@@ -40,6 +42,7 @@ export default function BetTable({
   onUpdate: (id: string, field: TicketField, value: string) => void;
   onDelete: (id: string) => void;
   onPreview: (bet: Bet) => void;
+  onToggleWatermark: (id: string) => void;
   onAdd: () => void;
   onClear: () => void;
   onCopy: () => void;
@@ -68,7 +71,7 @@ export default function BetTable({
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[1080px] table-fixed text-[12.5px]">
+        <table className="w-full min-w-[1140px] table-fixed text-[12.5px]">
           <thead>
             <tr className="bg-black/20">
               <th className={cn(headClass, "w-[34px] text-center")}>
@@ -89,6 +92,7 @@ export default function BetTable({
               <th className={cn(headClass, "w-[72px]")}>Cuota</th>
               <th className={cn(headClass, "w-[96px]")}>Monto</th>
               <th className={cn(headClass, "w-[104px]")}>Ganancia</th>
+              <th className={cn(headClass, "w-[58px] text-center")}>Marca</th>
               <th className={cn(headClass, "w-[122px]")}>Estado</th>
               <th className={cn(headClass, "w-[68px] text-center")}>Acción</th>
             </tr>
@@ -96,7 +100,7 @@ export default function BetTable({
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={11} className="px-6 py-14 text-center">
+                <td colSpan={12} className="px-6 py-14 text-center">
                   <div className="mx-auto flex max-w-sm flex-col items-center gap-2">
                     <span className="flex size-12 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.03] text-zinc-500">
                       <ImageIcon className="size-5" />
@@ -173,6 +177,16 @@ export default function BetTable({
                         />
                       </td>
                     ))}
+                    <td className={cn(cellClass, "text-center")}>
+                      <input
+                        type="checkbox"
+                        checked={hasWatermark(row)}
+                        onChange={() => onToggleWatermark(row.id)}
+                        title={hasWatermark(row) ? "Quitar marca de agua" : "Poner marca de agua"}
+                        aria-label={`Marca de agua para ${row.apuesta || "la fila"}`}
+                        className="size-4 cursor-pointer accent-emerald-500"
+                      />
+                    </td>
                     <td className={cellClass}>
                       {flags.length === 0 ? (
                         <Badge tone="green">

@@ -31,6 +31,7 @@ import {
   emptyBet,
   fieldLabel,
   flagsFor,
+  hasWatermark,
   newId,
   ticketFileName,
 } from "@/lib/ticket";
@@ -100,6 +101,7 @@ function onlyFields(bet: Bet): BetFields {
     cuota: bet.cuota,
     monto: bet.monto,
     ganancia: bet.ganancia,
+    ...(typeof bet.watermark === "boolean" ? { watermark: bet.watermark } : {}),
   };
 }
 
@@ -386,6 +388,34 @@ export default function TicketStudio() {
       return next;
     });
   }, []);
+
+  const refreshPreviewFor = useCallback(async (bet: Bet) => {
+    try {
+      const response = await fetch("/api/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bets: [bet] }),
+      });
+      if (!response.ok) return;
+      const data = (await response.json()) as { previews?: PreviewItem[] };
+      const item = data.previews?.[0];
+      if (!item) return;
+      setPreviewMap((prev) => ({ ...prev, [bet.id]: { ...item, id: bet.id } }));
+    } catch {
+      // La vista previa se puede regenerar con el botón Actualizar.
+    }
+  }, []);
+
+  const toggleWatermark = useCallback(
+    (id: string) => {
+      const row = rows.find((candidate) => candidate.id === id);
+      if (!row) return;
+      const updated: Bet = { ...row, watermark: !hasWatermark(row) };
+      setRows((prev) => prev.map((candidate) => (candidate.id === id ? updated : candidate)));
+      void refreshPreviewFor(updated);
+    },
+    [refreshPreviewFor, rows],
+  );
 
   const deleteRow = useCallback((id: string) => {
     setRows((prev) => prev.filter((row) => row.id !== id));
@@ -750,7 +780,7 @@ export default function TicketStudio() {
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-zinc-500">Marca de agua</span>
-                  <span className="text-zinc-300">monto &gt; $2,000</span>
+                  <span className="text-zinc-300">Auto &gt; $2,000 · editable</span>
                 </div>
               </div>
             </Panel>
@@ -765,6 +795,7 @@ export default function TicketStudio() {
               onToggleAll={toggleAll}
               onUpdate={updateField}
               onDelete={deleteRow}
+              onToggleWatermark={toggleWatermark}
               onPreview={(bet) => {
                 const item = previewMap[bet.id];
                 if (item) void openPreview(item);
@@ -774,7 +805,7 @@ export default function TicketStudio() {
                     id: bet.id,
                     dataUrl: "",
                     filename: ticketFileName(startNumber + Math.max(rowIndex, 0), bet),
-                    watermark: false,
+                    watermark: hasWatermark(bet),
                     width: 1206,
                     height: 1146,
                   };

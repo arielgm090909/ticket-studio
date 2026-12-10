@@ -49,6 +49,7 @@ export function ticketFileName(n: number, bet: BetFields): string {
 }
 
 export function hasWatermark(bet: BetFields): boolean {
+  if (typeof bet.watermark === "boolean") return bet.watermark;
   const monto = parseMoney(bet.monto);
   return monto !== null && monto > 2000;
 }
@@ -145,6 +146,8 @@ export function normalizeBetFields(input: Partial<BetFields> | Record<string, un
     const raw = (input as Record<string, unknown>)[field];
     out[field] = typeof raw === "string" ? raw.trim() : raw === null || raw === undefined ? "" : String(raw);
   }
+  const watermark = (input as Record<string, unknown>).watermark;
+  if (typeof watermark === "boolean") out.watermark = watermark;
   return out;
 }
 

@@ -70,7 +70,7 @@ export default function PreviewGrid({
                 {item.watermark ? (
                   <span className="absolute right-2 top-2">
                     <Badge tone="blue">
-                      <Droplets className="size-3" /> &gt; $2,000
+                      <Droplets className="size-3" /> Marca de agua
                     </Badge>
                   </span>
                 ) : null}

@@ -9,7 +9,10 @@ export const TICKET_FIELDS = [
 
 export type TicketField = (typeof TICKET_FIELDS)[number];
 
-export type BetFields = Record<TicketField, string>;
+export type BetFields = Record<TicketField, string> & {
+  /** Override manual: true = con marca, false = sin marca. Si falta, se usa monto > 2000. */
+  watermark?: boolean;
+};
 
 export type Bet = BetFields & {
   id: string;

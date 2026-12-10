@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import { GoogleGenAI } from "@google/genai";
 import type { BetFields } from "./types";
+import { TICKET_FIELDS } from "./types";
 import { normalizeBetFields } from "./ticket";
 
 const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
@@ -107,7 +108,7 @@ function normalizeResponse(parsed: unknown): BetFields[] {
   return raw
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
     .map((item) => normalizeBetFields(item))
-    .filter((bet) => Object.values(bet).some((value) => value.trim() !== ""));
+    .filter((bet) => TICKET_FIELDS.some((field) => bet[field].trim() !== ""));
 }
 
 function isRetryable(error: unknown): boolean {
