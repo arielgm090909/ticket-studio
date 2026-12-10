@@ -67,6 +67,17 @@ export function flagsFor(bet: BetFields): string[] {
   const oddsOk = ODDS_RE.test(oddsValue);
   if (oddsValue && !oddsOk) flags.push("Cuota inválida");
 
+  const apuestaValue = String(bet.apuesta ?? "").trim();
+  const mercadoValue = String(bet.mercado ?? "").trim();
+  const tieneLinea = /[+-]\d+(?:\.\d+)?$/.test(apuestaValue);
+  if (
+    apuestaValue &&
+    /(SPREAD|RUN LINE|PUCK LINE|HANDICAP)/i.test(mercadoValue) &&
+    !tieneLinea
+  ) {
+    flags.push("Posible spread faltante");
+  }
+
   const montoOk = MONEY_RE.test(String(bet.monto ?? "").trim());
   if (String(bet.monto ?? "").trim() && !montoOk) flags.push("Monto inválido");
 
