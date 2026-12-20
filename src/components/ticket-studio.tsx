@@ -1012,12 +1012,7 @@ export default function TicketStudio() {
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-emerald-300">
                     <Settings2 className="size-4" />
                   </span>
-                  <span className="min-w-0">
-                    <span className="block text-[13.5px] font-semibold text-zinc-100">Ajustes</span>
-                    <span className="block truncate text-[11px] text-zinc-500">
-                      Retraso {previewDelayMinutes} min · Creación {ticketCreationEnabled ? "activada" : "desactivada"}
-                    </span>
-                  </span>
+                  <span className="block text-[13.5px] font-semibold text-zinc-100">Ajustes</span>
                 </span>
                 <LockKeyhole className="size-4 shrink-0 text-zinc-500" />
               </button>
