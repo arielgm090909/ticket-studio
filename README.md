@@ -78,7 +78,7 @@ npm start
 
 - Lienzo `1206 × 1146`.
 - Fondo y watermark exportados del PSD (`public/assets`).
-- Fuentes: `apuestaletra-Medium`, `mercado2-Bold`, `eventoe2-Regular`, `nenu-Regular`.
+- Fuentes: `apuestaletra1-Medium`, `mercado3-Bold`, `eventoe3-Regular`, `nenu-Regular`.
 - El watermark aparece por defecto cuando `monto > 2000`; en la tabla de revisión puedes activarlo o quitarlo por fila con la casilla **Marca**.
 - Render con `@resvg/resvg-js`, sin navegador ni Photoshop.
 
