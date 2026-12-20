@@ -57,7 +57,7 @@ npm start
 1. **Capturas:** arrastra imágenes, pégalas con `Ctrl+V` o elige hasta 40 archivos.
 2. **Carpeta:** escribe `N` y pulsa **Escanear** para procesar las `N` imágenes más recientes de `INPUT_DIR`.
 3. **Revisión:** cada fila es editable. Los avisos detectan cuota inválida, montos inválidos, campos faltantes y payout que no coincide. No se corrige nada automáticamente.
-4. **Vista previa:** se genera con el fondo, las 4 fuentes y la marca de agua reales. Clic para ampliar.
+4. **Vista previa:** se genera con el fondo, las 4 fuentes y la marca de agua reales. Clic para ampliar. Las vistas previas se generan **una a una con una espera de 3 minutos** entre imagen e imagen (la primera sale al instante) y se muestra la cuenta regresiva sobre la cuadrícula.
 5. **Descarga:**
    - **Descargar ZIP** entrega todos los PNG seleccionados en un ZIP.
    - **Descargar imágenes** guarda cada PNG por separado.

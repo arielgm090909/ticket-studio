@@ -7,11 +7,13 @@ import type { PreviewItem } from "@/lib/types";
 export default function PreviewGrid({
   items,
   loading,
+  status,
   onOpen,
   onRefresh,
 }: {
   items: PreviewItem[];
   loading: boolean;
+  status?: string | null;
   onOpen: (item: PreviewItem) => void;
   onRefresh: () => void;
 }) {
@@ -32,6 +34,13 @@ export default function PreviewGrid({
           Actualizar
         </Button>
       </div>
+
+      {status ? (
+        <div className="flex items-center gap-2 border-t border-white/[0.06] bg-emerald-400/[0.04] px-4 py-2 text-[11.5px] text-emerald-200/90">
+          <Spinner className="size-3.5 shrink-0" />
+          <span className="tabular-nums">{status}</span>
+        </div>
+      ) : null}
 
       {items.length === 0 ? (
         <div className="border-t border-white/[0.06] px-6 py-12 text-center">

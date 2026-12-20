@@ -133,11 +133,35 @@ function saveDataUrl(dataUrl: string, filename: string) {
   link.click();
 }
 
+/** Espera entre la generación de una vista previa y la siguiente. */
+const PREVIEW_DELAY_MS = 3 * 60 * 1000;
+
+function formatCountdown(totalSeconds: number): string {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+async function waitWithCountdown(
+  ms: number,
+  onTick: (remainingSeconds: number) => void,
+): Promise<void> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const remaining = end - Date.now();
+    if (remaining <= 0) break;
+    onTick(Math.ceil(remaining / 1000));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1000, remaining)));
+  }
+  onTick(0);
+}
+
 export default function TicketStudio() {
   const [rows, setRows] = useState<Bet[]>([]);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [previewMap, setPreviewMap] = useState<Record<string, PreviewItem>>({});
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewStatus, setPreviewStatus] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [config, setConfig] = useState<StudioConfig | null>(null);
   const [count, setCount] = useState("22");
@@ -149,6 +173,16 @@ export default function TicketStudio() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewRunRef = useRef(0);
+  const rowsRef = useRef<Bet[]>(rows);
+  const excludedRef = useRef<Set<string>>(excluded);
+  const previewMapRef = useRef<Record<string, PreviewItem>>(previewMap);
+
+  useEffect(() => {
+    rowsRef.current = rows;
+    excludedRef.current = excluded;
+    previewMapRef.current = previewMap;
+  }, [rows, excluded, previewMap]);
 
   const notify = useCallback((tone: ToastTone, text: string) => {
     setToast({ tone, text });
@@ -221,30 +255,79 @@ export default function TicketStudio() {
   );
 
   const requestPreviews = useCallback(
-    async (list: Bet[]) => {
+    async (list: Bet[], options: { reset?: boolean } = {}) => {
+      const runId = ++previewRunRef.current;
+      const reset = options.reset ?? true;
+      if (reset) setPreviewMap({});
       if (list.length === 0) {
-        setPreviewMap({});
+        setPreviewLoading(false);
+        setPreviewStatus(null);
         return;
       }
+
       setPreviewLoading(true);
-      try {
-        const response = await fetch("/api/preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bets: list }),
-        });
-        if (!response.ok) throw new Error(await readError(response));
-        const data = (await response.json()) as { previews?: PreviewItem[] };
-        const next: Record<string, PreviewItem> = {};
-        for (const item of data.previews ?? []) next[item.id] = item;
-        setPreviewMap(next);
-      } catch (error) {
-        notify("red", error instanceof Error ? error.message : String(error));
-      } finally {
-        setPreviewLoading(false);
+      setPreviewStatus(`Generando vista previa 1/${list.length}…`);
+
+      let failed = 0;
+      for (let index = 0; index < list.length; index++) {
+        if (previewRunRef.current !== runId) return;
+
+        if (index > 0) {
+          await waitWithCountdown(PREVIEW_DELAY_MS, (seconds) => {
+            if (previewRunRef.current !== runId) return;
+            setPreviewStatus(
+              `${index}/${list.length} listas · siguiente en ${formatCountdown(seconds)}`,
+            );
+          });
+          if (previewRunRef.current !== runId) return;
+        }
+
+        const current = rowsRef.current.find((row) => row.id === list[index].id);
+        if (!current || excludedRef.current.has(current.id)) continue;
+        // Si la fila aún no está en rowsRef (se acaba de agregar), usa la copia en cola.
+
+        setPreviewStatus(`Generando vista previa ${index + 1}/${list.length}…`);
+        try {
+          const response = await fetch("/api/preview", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bets: [current] }),
+          });
+          if (!response.ok) throw new Error(await readError(response));
+          const data = (await response.json()) as { previews?: PreviewItem[] };
+          const item = data.previews?.[0];
+          if (item && previewRunRef.current === runId) {
+            const ordered = rowsRef.current.filter((row) => !excludedRef.current.has(row.id));
+            const position = ordered.findIndex((row) => row.id === current.id);
+            const filename = ticketFileName(startNumber + Math.max(position, 0), current);
+            setPreviewMap((prev) => ({
+              ...prev,
+              [current.id]: { ...item, id: current.id, filename },
+            }));
+          }
+        } catch {
+          failed++;
+        }
+
+        if (previewRunRef.current !== runId) return;
+        setPreviewStatus(
+          index + 1 < list.length
+            ? `${index + 1}/${list.length} listas · siguiente en ${formatCountdown(PREVIEW_DELAY_MS / 1000)}`
+            : `${index + 1}/${list.length} listas`,
+        );
+      }
+
+      if (previewRunRef.current !== runId) return;
+      setPreviewLoading(false);
+      setPreviewStatus(null);
+      if (failed > 0) {
+        notify(
+          "red",
+          `${failed} vista${failed === 1 ? "" : "s"} previa${failed === 1 ? "" : "s"} no se pudo generar.`,
+        );
       }
     },
-    [notify],
+    [notify, startNumber],
   );
 
   const addIncoming = useCallback(
@@ -263,6 +346,7 @@ export default function TicketStudio() {
       }
       if (removed > 0) setDuplicates((value) => value + removed);
       setRows((prev) => [...prev, ...unique]);
+      rowsRef.current = [...rowsRef.current, ...unique];
       setExcluded((prev) => {
         const next = new Set(prev);
         for (const bet of unique) next.delete(bet.id);
@@ -288,7 +372,8 @@ export default function TicketStudio() {
       }
 
       const unique = addIncoming(newRows);
-      void requestPreviews([...rows, ...unique]);
+      const pendingPreviews = [...rows, ...unique].filter((bet) => !previewMapRef.current[bet.id]);
+      void requestPreviews(pendingPreviews, { reset: false });
 
       if (withBets === 0) {
         const firstError = results.find((item) => item.error)?.error;
@@ -400,11 +485,15 @@ export default function TicketStudio() {
       const data = (await response.json()) as { previews?: PreviewItem[] };
       const item = data.previews?.[0];
       if (!item) return;
-      setPreviewMap((prev) => ({ ...prev, [bet.id]: { ...item, id: bet.id } }));
+      const ordered = rowsRef.current.filter((row) => !excludedRef.current.has(row.id));
+      const position = ordered.findIndex((row) => row.id === bet.id);
+      const filename =
+        position >= 0 ? ticketFileName(startNumber + position, ordered[position]) : item.filename;
+      setPreviewMap((prev) => ({ ...prev, [bet.id]: { ...item, id: bet.id, filename } }));
     } catch {
       // La vista previa se puede regenerar con el botón Actualizar.
     }
-  }, []);
+  }, [startNumber]);
 
   const toggleWatermark = useCallback(
     (id: string) => {
@@ -452,9 +541,13 @@ export default function TicketStudio() {
   const clearAll = useCallback(() => {
     if (rows.length === 0) return;
     if (!window.confirm("¿Vaciar la tabla y las vistas previas?")) return;
+    previewRunRef.current++;
     setRows([]);
+    rowsRef.current = [];
     setExcluded(new Set());
     setPreviewMap({});
+    setPreviewLoading(false);
+    setPreviewStatus(null);
     setDuplicates(0);
   }, [rows.length]);
 
@@ -820,6 +913,7 @@ export default function TicketStudio() {
             <PreviewGrid
               items={sortedPreviewItems}
               loading={previewLoading}
+              status={previewStatus}
               onOpen={(item) => void openPreview(item)}
               onRefresh={() => void requestPreviews(selectedRows)}
             />
