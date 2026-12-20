@@ -57,11 +57,12 @@ npm start
 1. **Capturas:** arrastra imágenes, pégalas con `Ctrl+V` o elige hasta 40 archivos.
 2. **Carpeta:** escribe `N` y pulsa **Escanear** para procesar las `N` imágenes más recientes de `INPUT_DIR`.
 3. **Revisión:** cada fila es editable. Los avisos detectan cuota inválida, montos inválidos, campos faltantes y payout que no coincide. No se corrige nada automáticamente.
-4. **Vista previa:** se genera con el fondo, las 4 fuentes y la marca de agua reales. Clic para ampliar. Las vistas previas se generan **una a una con una espera de 3 minutos** entre imagen e imagen (la primera sale al instante) y se muestra la cuenta regresiva sobre la cuadrícula.
+4. **Vista previa:** se genera con el fondo, las 4 fuentes y la marca de agua reales. Clic para ampliar. Las vistas previas se generan **una a una con una espera configurable** (por defecto 3 minutos) entre imagen e imagen: la primera sale al instante y se muestra la cuenta regresiva sobre la cuadrícula.
 5. **Descarga:**
    - **Descargar ZIP** entrega todos los PNG seleccionados en un ZIP.
    - **Descargar imágenes** guarda cada PNG por separado.
    - Nombres: `N - apuesta - evento - monto.png` (monto sin `$` ni comas, caracteres ilegales reemplazados por `-`).
+6. **Ajustes (protegido):** el antiguo panel “Sistema” ahora es un botón **Ajustes** en la barra lateral. Pide contraseña y dentro permite cambiar el **retraso en minutos** entre vistas previas (0 = sin retraso) y **activar/desactivar la creación de tickets** (al desactivarla no se generan vistas previas ni descargas). Los ajustes se guardan en el navegador.
 
 ### Reglas de extracción
 

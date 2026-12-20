@@ -1,18 +1,31 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ClipboardPaste,
   Download,
+  Eye,
+  EyeOff,
   FileArchive,
   FileImage,
   FolderOpen,
   ImagePlus,
   KeyRound,
   Loader2,
+  Lock,
+  LockKeyhole,
   RefreshCw,
   ScanLine,
   Settings2,
@@ -133,8 +146,86 @@ function saveDataUrl(dataUrl: string, filename: string) {
   link.click();
 }
 
-/** Espera entre la generación de una vista previa y la siguiente. */
-const PREVIEW_DELAY_MS = 3 * 60 * 1000;
+/** Espera por defecto entre la generación de una vista previa y la siguiente. */
+const DEFAULT_PREVIEW_DELAY_MINUTES = 3;
+const SETTINGS_PASSWORD = "Ariel199509";
+const SETTINGS_STORAGE_KEY = "ticket-studio.settings.v1";
+
+type StudioSettings = {
+  previewDelayMinutes: number;
+  ticketCreationEnabled: boolean;
+};
+
+const DEFAULT_SETTINGS: StudioSettings = {
+  previewDelayMinutes: DEFAULT_PREVIEW_DELAY_MINUTES,
+  ticketCreationEnabled: true,
+};
+
+function clampDelay(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_PREVIEW_DELAY_MINUTES;
+  return Math.min(Math.max(Math.round(value), 0), 120);
+}
+
+let settingsCache: StudioSettings = DEFAULT_SETTINGS;
+let settingsCacheRaw: string | null = null;
+const settingsListeners = new Set<() => void>();
+
+/** Lee los ajustes guardados en el navegador (con caché estable para useSyncExternalStore). */
+function getSettingsSnapshot(): StudioSettings {
+  if (typeof window === "undefined") return DEFAULT_SETTINGS;
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+  } catch {
+    return settingsCache;
+  }
+  if (raw === settingsCacheRaw) return settingsCache;
+  settingsCacheRaw = raw;
+  if (!raw) {
+    settingsCache = DEFAULT_SETTINGS;
+    return settingsCache;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<StudioSettings>;
+    settingsCache = {
+      previewDelayMinutes:
+        typeof parsed.previewDelayMinutes === "number"
+          ? clampDelay(parsed.previewDelayMinutes)
+          : DEFAULT_SETTINGS.previewDelayMinutes,
+      ticketCreationEnabled:
+        typeof parsed.ticketCreationEnabled === "boolean"
+          ? parsed.ticketCreationEnabled
+          : DEFAULT_SETTINGS.ticketCreationEnabled,
+    };
+  } catch {
+    settingsCache = DEFAULT_SETTINGS;
+  }
+  return settingsCache;
+}
+
+function getServerSettingsSnapshot(): StudioSettings {
+  return DEFAULT_SETTINGS;
+}
+
+function subscribeSettings(onChange: () => void): () => void {
+  settingsListeners.add(onChange);
+  return () => {
+    settingsListeners.delete(onChange);
+  };
+}
+
+function updateStoredSettings(patch: Partial<StudioSettings>): void {
+  const next: StudioSettings = { ...getSettingsSnapshot(), ...patch };
+  settingsCache = next;
+  try {
+    const raw = JSON.stringify(next);
+    settingsCacheRaw = raw;
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, raw);
+  } catch {
+    // Si el almacenamiento no está disponible, los ajustes duran la sesión.
+  }
+  settingsListeners.forEach((listener) => listener());
+}
 
 function formatCountdown(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60);
@@ -170,6 +261,17 @@ export default function TicketStudio() {
   const [toast, setToast] = useState<Toast>(null);
   const [dragging, setDragging] = useState(false);
   const [duplicates, setDuplicates] = useState(0);
+  const settings = useSyncExternalStore(
+    subscribeSettings,
+    getSettingsSnapshot,
+    getServerSettingsSnapshot,
+  );
+  const { previewDelayMinutes, ticketCreationEnabled } = settings;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsUnlocked, setSettingsUnlocked] = useState(false);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [passwordError, setPasswordError] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -219,7 +321,13 @@ export default function TicketStudio() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setModal(null);
+      if (event.key !== "Escape") return;
+      setModal(null);
+      setSettingsOpen(false);
+      setSettingsUnlocked(false);
+      setPasswordInput("");
+      setPasswordError(false);
+      setShowPassword(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -259,12 +367,18 @@ export default function TicketStudio() {
       const runId = ++previewRunRef.current;
       const reset = options.reset ?? true;
       if (reset) setPreviewMap({});
+      if (!ticketCreationEnabled) {
+        setPreviewLoading(false);
+        setPreviewStatus(null);
+        return;
+      }
       if (list.length === 0) {
         setPreviewLoading(false);
         setPreviewStatus(null);
         return;
       }
 
+      const delayMs = clampDelay(previewDelayMinutes) * 60 * 1000;
       setPreviewLoading(true);
       setPreviewStatus(`Generando vista previa 1/${list.length}…`);
 
@@ -272,8 +386,8 @@ export default function TicketStudio() {
       for (let index = 0; index < list.length; index++) {
         if (previewRunRef.current !== runId) return;
 
-        if (index > 0) {
-          await waitWithCountdown(PREVIEW_DELAY_MS, (seconds) => {
+        if (index > 0 && delayMs > 0) {
+          await waitWithCountdown(delayMs, (seconds) => {
             if (previewRunRef.current !== runId) return;
             setPreviewStatus(
               `${index}/${list.length} listas · siguiente en ${formatCountdown(seconds)}`,
@@ -311,8 +425,8 @@ export default function TicketStudio() {
 
         if (previewRunRef.current !== runId) return;
         setPreviewStatus(
-          index + 1 < list.length
-            ? `${index + 1}/${list.length} listas · siguiente en ${formatCountdown(PREVIEW_DELAY_MS / 1000)}`
+          index + 1 < list.length && delayMs > 0
+            ? `${index + 1}/${list.length} listas · siguiente en ${formatCountdown(Math.round(delayMs / 1000))}`
             : `${index + 1}/${list.length} listas`,
         );
       }
@@ -327,7 +441,37 @@ export default function TicketStudio() {
         );
       }
     },
-    [notify, startNumber],
+    [notify, previewDelayMinutes, startNumber, ticketCreationEnabled],
+  );
+
+  const openSettings = useCallback(() => {
+    setSettingsOpen(true);
+    setSettingsUnlocked(false);
+    setPasswordInput("");
+    setPasswordError(false);
+    setShowPassword(false);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsUnlocked(false);
+    setPasswordInput("");
+    setPasswordError(false);
+    setShowPassword(false);
+  }, []);
+
+  const submitPassword = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (passwordInput === SETTINGS_PASSWORD) {
+        setSettingsUnlocked(true);
+        setPasswordError(false);
+        setPasswordInput("");
+      } else {
+        setPasswordError(true);
+      }
+    },
+    [passwordInput],
   );
 
   const addIncoming = useCallback(
@@ -475,6 +619,7 @@ export default function TicketStudio() {
   }, []);
 
   const refreshPreviewFor = useCallback(async (bet: Bet) => {
+    if (!ticketCreationEnabled) return;
     try {
       const response = await fetch("/api/preview", {
         method: "POST",
@@ -493,7 +638,7 @@ export default function TicketStudio() {
     } catch {
       // La vista previa se puede regenerar con el botón Actualizar.
     }
-  }, [startNumber]);
+  }, [startNumber, ticketCreationEnabled]);
 
   const toggleWatermark = useCallback(
     (id: string) => {
@@ -565,6 +710,10 @@ export default function TicketStudio() {
 
   const openPreview = useCallback(
     async (item: PreviewItem) => {
+      if (!ticketCreationEnabled) {
+        notify("amber", "La creación de tickets está desactivada en Ajustes.");
+        return;
+      }
       const row = rows.find((candidate) => candidate.id === item.id);
       setModal({ dataUrl: item.dataUrl, filename: item.filename, watermark: item.watermark, loading: Boolean(row) });
       if (!row) return;
@@ -581,7 +730,7 @@ export default function TicketStudio() {
         setModal((prev) => (prev ? { ...prev, loading: false } : prev));
       }
     },
-    [rows],
+    [notify, rows, ticketCreationEnabled],
   );
 
   const downloadModal = useCallback(() => {
@@ -595,6 +744,10 @@ export default function TicketStudio() {
   const downloadTickets = useCallback(
     async (mode: "zip" | "files") => {
       if (busy) return;
+      if (!ticketCreationEnabled) {
+        notify("amber", "La creación de tickets está desactivada en Ajustes.");
+        return;
+      }
       const entries = selectedRows.map((row, index) => ({
         fields: onlyFields(row),
         filename: ticketFileName(startNumber + index, row),
@@ -650,7 +803,7 @@ export default function TicketStudio() {
         setBusy(null);
       }
     },
-    [busy, notify, selectedRows, selectedWarningCount, startNumber],
+    [busy, notify, selectedRows, selectedWarningCount, startNumber, ticketCreationEnabled],
   );
 
   return (
@@ -819,7 +972,7 @@ export default function TicketStudio() {
                 <Button
                   variant="primary"
                   loading={busy?.kind === "zip"}
-                  disabled={Boolean(busy) || selectedRows.length === 0}
+                  disabled={Boolean(busy) || selectedRows.length === 0 || !ticketCreationEnabled}
                   onClick={() => void downloadTickets("zip")}
                 >
                   <FileArchive className="size-4" /> Descargar ZIP
@@ -827,7 +980,7 @@ export default function TicketStudio() {
                 <Button
                   variant="secondary"
                   loading={busy?.kind === "files"}
-                  disabled={Boolean(busy) || selectedRows.length === 0}
+                  disabled={Boolean(busy) || selectedRows.length === 0 || !ticketCreationEnabled}
                   onClick={() => void downloadTickets("files")}
                 >
                   <FileImage className="size-4" /> Descargar imágenes
@@ -841,6 +994,12 @@ export default function TicketStudio() {
                   nombre <span className="font-mono">N - apuesta - evento - monto.png</span>
                 </span>
               </div>
+              {!ticketCreationEnabled ? (
+                <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-amber-300">
+                  <Lock className="mt-0.5 size-3.5 shrink-0" />
+                  Creación de tickets desactivada en Ajustes.
+                </p>
+              ) : null}
               {warningCount > 0 ? (
                 <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-amber-300">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
@@ -849,33 +1008,25 @@ export default function TicketStudio() {
               ) : null}
             </Panel>
 
-            <Panel className="p-4">
-              <SectionHeading icon={<Settings2 className="size-4" />} title="Sistema" hint="Render en el servidor" />
-              <div className="mt-3 space-y-2 text-[11px]">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-zinc-500">Modelo</span>
-                  <span className="truncate font-mono text-[10.5px] text-zinc-300">{config?.model ?? "—"}</span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-zinc-500">API key</span>
-                  <span className={cn("inline-flex items-center gap-1.5", config?.keyConfigured ? "text-emerald-300" : "text-red-300")}>
-                    <KeyRound className="size-3" />
-                    {config?.keyConfigured ? "Configurada" : "No configurada"}
+            <Panel className="p-2">
+              <button
+                type="button"
+                onClick={openSettings}
+                className="flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/40"
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-emerald-300">
+                    <Settings2 className="size-4" />
                   </span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-zinc-500">Render</span>
-                  <span className="text-zinc-300">resvg · 1206×1146</span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-zinc-500">Fuentes</span>
-                  <span className="text-zinc-300">4 TTF locales</span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-zinc-500">Marca de agua</span>
-                  <span className="text-zinc-300">Auto &gt; $2,000 · editable</span>
-                </div>
-              </div>
+                  <span className="min-w-0">
+                    <span className="block text-[13.5px] font-semibold text-zinc-100">Ajustes</span>
+                    <span className="block truncate text-[11px] text-zinc-500">
+                      Retraso {previewDelayMinutes} min · Creación {ticketCreationEnabled ? "activada" : "desactivada"}
+                    </span>
+                  </span>
+                </span>
+                <LockKeyhole className="size-4 shrink-0 text-zinc-500" />
+              </button>
             </Panel>
           </aside>
 
@@ -890,6 +1041,10 @@ export default function TicketStudio() {
               onDelete={deleteRow}
               onToggleWatermark={toggleWatermark}
               onPreview={(bet) => {
+                if (!ticketCreationEnabled) {
+                  notify("amber", "La creación de tickets está desactivada en Ajustes.");
+                  return;
+                }
                 const item = previewMap[bet.id];
                 if (item) void openPreview(item);
                 else {
@@ -914,6 +1069,7 @@ export default function TicketStudio() {
               items={sortedPreviewItems}
               loading={previewLoading}
               status={previewStatus}
+              disabled={!ticketCreationEnabled}
               onOpen={(item) => void openPreview(item)}
               onRefresh={() => void requestPreviews(selectedRows)}
             />
@@ -980,6 +1136,182 @@ export default function TicketStudio() {
           >
             <X className="size-3.5" />
           </button>
+        </div>
+      ) : null}
+
+      {settingsOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md sm:p-6"
+          onClick={closeSettings}
+        >
+          <div
+            className="animate-fade-up w-full max-w-md overflow-hidden rounded-2xl border border-white/10 bg-[#0a100e] shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-emerald-300">
+                  {settingsUnlocked ? <Settings2 className="size-4" /> : <Lock className="size-4" />}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-zinc-100">Ajustes</p>
+                  <p className="truncate text-[10.5px] text-zinc-500">
+                    {settingsUnlocked ? "Retraso y creación de tickets" : "Acceso protegido con contraseña"}
+                  </p>
+                </div>
+              </div>
+              <IconButton label="Cerrar ajustes" onClick={closeSettings}>
+                <X className="size-4" />
+              </IconButton>
+            </div>
+
+            {!settingsUnlocked ? (
+              <form onSubmit={submitPassword} className="space-y-3 p-4">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-zinc-400">Contraseña</span>
+                  <div className="relative">
+                    <input
+                      autoFocus
+                      type={showPassword ? "text" : "password"}
+                      value={passwordInput}
+                      onChange={(event) => {
+                        setPasswordInput(event.target.value);
+                        if (passwordError) setPasswordError(false);
+                      }}
+                      placeholder="••••••••"
+                      autoComplete="off"
+                      className={cn(
+                        "h-10 w-full rounded-xl border bg-black/30 px-3 pr-10 text-[13px] text-zinc-100 outline-none transition-colors focus:border-emerald-400/45",
+                        passwordError ? "border-red-400/50" : "border-white/10",
+                      )}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((value) => !value)}
+                      aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+                      className="absolute right-1.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+                    >
+                      {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
+                </label>
+                {passwordError ? (
+                  <p className="text-[11.5px] text-red-300">Contraseña incorrecta.</p>
+                ) : null}
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button variant="ghost" onClick={closeSettings}>
+                    Cancelar
+                  </Button>
+                  <Button type="submit" variant="primary" disabled={passwordInput.length === 0}>
+                    <Lock className="size-4" /> Acceder
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4 p-4">
+                <div className="space-y-2.5">
+                  <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-medium text-zinc-200">Retraso entre vistas previas</p>
+                        <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                          Minutos entre una imagen y la siguiente. 0 = sin retraso.
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={120}
+                          step={1}
+                          value={previewDelayMinutes}
+                          onChange={(event) => {
+                            const value = Number(event.target.value);
+                            updateStoredSettings({ previewDelayMinutes: clampDelay(value) });
+                          }}
+                          aria-label="Minutos de retraso entre vistas previas"
+                          className="h-9 w-16 rounded-lg border border-white/10 bg-black/30 px-2 text-center font-mono text-[13px] text-zinc-100 outline-none focus:border-emerald-400/45"
+                        />
+                        <span className="text-[11px] text-zinc-500">min</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                    <div className="min-w-0">
+                      <p className="text-[12.5px] font-medium text-zinc-200">Creación de tickets</p>
+                      <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-500">
+                        {ticketCreationEnabled
+                          ? "Activada: se generan vistas previas y descargas."
+                          : "Desactivada: no se generan vistas previas ni descargas."}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={ticketCreationEnabled}
+                      aria-label="Activar o desactivar creación de tickets"
+                      onClick={() => {
+                        const next = !ticketCreationEnabled;
+                        if (!next) {
+                          previewRunRef.current++;
+                          setPreviewLoading(false);
+                          setPreviewStatus(null);
+                          setModal(null);
+                        }
+                        updateStoredSettings({ ticketCreationEnabled: next });
+                      }}
+                      className={cn(
+                        "relative h-6 w-11 shrink-0 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50",
+                        ticketCreationEnabled
+                          ? "border-emerald-400/40 bg-emerald-400/80"
+                          : "border-white/15 bg-white/10",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "absolute top-1/2 size-4 -translate-y-1/2 rounded-full bg-white shadow transition-all",
+                          ticketCreationEnabled ? "left-[22px]" : "left-1",
+                        )}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-white/[0.06] bg-black/20 p-3 text-[11px]">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-zinc-500">Modelo</span>
+                    <span className="truncate font-mono text-[10.5px] text-zinc-300">{config?.model ?? "—"}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-zinc-500">API key</span>
+                    <span className={cn("inline-flex items-center gap-1.5", config?.keyConfigured ? "text-emerald-300" : "text-red-300")}>
+                      <KeyRound className="size-3" />
+                      {config?.keyConfigured ? "Configurada" : "No configurada"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-zinc-500">Render</span>
+                    <span className="text-zinc-300">resvg · 1206×1146</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-zinc-500">Fuentes</span>
+                    <span className="text-zinc-300">4 TTF locales</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-zinc-500">Marca de agua</span>
+                    <span className="text-zinc-300">Auto &gt; $2,000 · editable</span>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <Button variant="primary" onClick={closeSettings}>
+                    Listo
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       ) : null}
 

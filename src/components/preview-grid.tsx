@@ -8,12 +8,14 @@ export default function PreviewGrid({
   items,
   loading,
   status,
+  disabled = false,
   onOpen,
   onRefresh,
 }: {
   items: PreviewItem[];
   loading: boolean;
   status?: string | null;
+  disabled?: boolean;
   onOpen: (item: PreviewItem) => void;
   onRefresh: () => void;
 }) {
@@ -29,7 +31,7 @@ export default function PreviewGrid({
               : "Se generan con el fondo, las fuentes y la marca de agua reales"
           }
         />
-        <Button size="sm" variant="secondary" onClick={onRefresh} disabled={loading}>
+        <Button size="sm" variant="secondary" onClick={onRefresh} disabled={loading || disabled}>
           {loading ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
           Actualizar
         </Button>
@@ -48,9 +50,13 @@ export default function PreviewGrid({
             <span className="flex size-12 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.03] text-zinc-500">
               <Ticket className="size-5" />
             </span>
-            <p className="text-sm font-medium text-zinc-300">Sin vistas previas</p>
+            <p className="text-sm font-medium text-zinc-300">
+              {disabled ? "Creación de tickets desactivada" : "Sin vistas previas"}
+            </p>
             <p className="text-xs leading-relaxed text-zinc-500">
-              Agrega apuestas y pulsa “Actualizar” para ver exactamente cómo quedará cada PNG antes de descargarlo.
+              {disabled
+                ? "Actívala en Ajustes para volver a generar vistas previas y descargar tickets."
+                : "Agrega apuestas y pulsa “Actualizar” para ver exactamente cómo quedará cada PNG antes de descargarlo."}
             </p>
           </div>
         </div>
