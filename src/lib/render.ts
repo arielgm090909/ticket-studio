@@ -14,8 +14,8 @@ const HEIGHT = 1146;
  */
 const LAYOUT = {
   apuesta: { x: 95, y: 632, size: 48.0899, family: "apuesta letra", letterSpacing: "0" },
-  mercado: { x: 96, y: 686, size: 30.4136, family: "mercado 1", letterSpacing: "0.1em" },
-  evento: { x: 95, y: 743, size: 37.5006, family: "evento e1", letterSpacing: "0" },
+  mercado: { x: 96, y: 686, size: 30.4136, family: "mercado 2", letterSpacing: "0.1em" },
+  evento: { x: 95, y: 743, size: 37.5006, family: "evento e2", letterSpacing: "0" },
   cuota: {
     x: 1102.5713,
     y: 630,
@@ -56,8 +56,8 @@ function loadAssets(): Assets {
     marca,
     fonts: [
       path.join(fontsDir, "apuestaletra-Medium.ttf"),
-      path.join(fontsDir, "mercado1-Bold.ttf"),
-      path.join(fontsDir, "eventoe1-Regular.ttf"),
+      path.join(fontsDir, "mercado2-Bold.ttf"),
+      path.join(fontsDir, "eventoe2-Regular.ttf"),
       path.join(fontsDir, "nenu-Regular.ttf"),
     ].filter((f) => fs.existsSync(f)),
   };
