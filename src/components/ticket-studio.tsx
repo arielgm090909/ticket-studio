@@ -994,12 +994,6 @@ export default function TicketStudio() {
                   nombre <span className="font-mono">N - apuesta - evento - monto.png</span>
                 </span>
               </div>
-              {!ticketCreationEnabled ? (
-                <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-amber-300">
-                  <Lock className="mt-0.5 size-3.5 shrink-0" />
-                  Creación de tickets desactivada en Ajustes.
-                </p>
-              ) : null}
               {warningCount > 0 ? (
                 <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-amber-300">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
